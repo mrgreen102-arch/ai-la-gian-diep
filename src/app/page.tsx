@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Plus } from "lucide-react";
+import { ArrowRight, BookOpen, Crown, KeyRound, Plus } from "lucide-react";
+import { RulesModal } from "@/components/room/RulesModal";
 import {
   getRoomSession,
   getSavedPlayerName,
@@ -18,6 +19,7 @@ export default function HomePage() {
     null
   );
   const [error, setError] = useState<string | null>(null);
+  const [rulesOpen, setRulesOpen] = useState(false);
 
   useEffect(() => {
     const saved = getSavedPlayerName();
@@ -110,134 +112,163 @@ export default function HomePage() {
   }
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-[430px] flex-col justify-between px-4 py-8">
-      <div className="space-y-7">
-        {/* Direct Typographic Header */}
-        <header className="space-y-2 pt-2">
-          <h1 className="text-[2rem] font-extrabold leading-[1.1] tracking-[-0.03em] text-[#f4f1ea]">
-            Ai là Gián Điệp?
-          </h1>
+    <main className="mx-auto flex min-h-dvh w-full max-w-[430px] flex-col justify-between px-4 py-6 pb-8">
+      <div className="space-y-5">
+        {/* Header + Rules Trigger */}
+        <header className="space-y-2 pt-1">
+          <div className="flex items-start justify-between gap-3">
+            <h1 className="text-[1.85rem] font-extrabold leading-[1.1] tracking-[-0.03em] text-[#f4f1ea]">
+              Ai là Gián Điệp?
+            </h1>
+            <button
+              type="button"
+              onClick={() => setRulesOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[#2d323e] bg-[#161920] px-3 py-2 text-xs font-bold text-[#f4f1ea] transition-colors duration-150 hover:bg-[#20242e]"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-[#e5a93c]" />
+              Luật chơi
+            </button>
+          </div>
           <p className="text-sm leading-relaxed text-[#9ba1ae]">
             Nhận từ bí mật, mô tả khéo léo và lật mặt kẻ trà trộn cùng nhóm bạn.
           </p>
         </header>
 
-        {/* Single Clean Entry Surface */}
-        <section className="rounded-3xl border border-[#262a34] bg-[#161920] p-5">
-          <div className="space-y-2">
-            <label
-              htmlFor="player-name"
-              className="block text-sm font-semibold text-[#f4f1ea]"
-            >
-              Tên người chơi
-            </label>
-            <input
-              id="player-name"
-              type="text"
-              value={playerName}
-              onChange={(e) => {
-                setPlayerName(e.target.value);
-                if (error) setError(null);
-              }}
-              maxLength={24}
-              placeholder="Nhập tên hiển thị của bạn"
-              autoComplete="nickname"
-              className="w-full rounded-2xl border border-[#2d323e] bg-[#0e1014] px-4 py-3.5 text-base font-medium text-[#f4f1ea] placeholder:text-[#666d7d] focus:border-[#e85d3f] focus:outline-none"
-            />
-          </div>
+        {/* Step 1: Player Name (Shared) */}
+        <section className="rounded-3xl border border-[#262a34] bg-[#161920] p-4">
+          <label
+            htmlFor="player-name"
+            className="block text-sm font-bold text-[#f4f1ea]"
+          >
+            1. Tên hiển thị của bạn
+          </label>
+          <input
+            id="player-name"
+            type="text"
+            value={playerName}
+            onChange={(e) => {
+              setPlayerName(e.target.value);
+              if (error) setError(null);
+            }}
+            maxLength={24}
+            placeholder="Nhập tên của bạn trước khi chọn phòng"
+            autoComplete="nickname"
+            className="mt-2.5 w-full rounded-2xl border border-[#2d323e] bg-[#0e1014] px-4 py-3 text-base font-medium text-[#f4f1ea] placeholder:text-sm placeholder:text-[#666d7d] focus:border-[#e5a93c] focus:outline-none"
+          />
+        </section>
 
-          {error && (
-            <div
-              role="alert"
-              className="mt-4 rounded-2xl border border-[#e85d3f]/40 bg-[#e85d3f]/10 px-4 py-3 text-sm font-medium text-[#ffb4a2]"
-            >
-              {error}
+        {error && (
+          <div
+            role="alert"
+            className="rounded-2xl border border-[#e85d3f]/40 bg-[#e85d3f]/10 px-4 py-3 text-sm font-medium text-[#ffb4a2]"
+          >
+            {error}
+          </div>
+        )}
+
+        {/* Step 2A: Create Room (Host) */}
+        <section className="rounded-3xl border border-[#e85d3f]/35 bg-[#161920] p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-1.5 text-sm font-bold text-[#f4f1ea]">
+                <Crown className="h-4 w-4 text-[#e85d3f]" />
+                2A. Tạo phòng mới (Làm chủ phòng)
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-[#9ba1ae]">
+                Mở phòng chơi mới, tùy chỉnh số Gián điệp / Mũ Trắng và gửi link cho bạn bè.
+              </p>
             </div>
-          )}
+          </div>
 
           <button
             type="button"
             onClick={handleCreateRoom}
             disabled={loadingAction !== null}
-            className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#e85d3f] px-5 py-3.5 text-base font-bold text-[#fffaf5] transition-transform duration-150 active:scale-[0.98] disabled:opacity-60"
+            className="mt-3.5 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#e85d3f] px-5 py-3.5 text-sm font-bold text-[#fffaf5] transition-transform duration-150 active:scale-[0.98] disabled:opacity-60"
           >
-            <Plus className="h-5 w-5" />
+            <Plus className="h-4 w-4" />
             {loadingAction === "create" ? "Đang tạo phòng..." : "Tạo phòng mới"}
           </button>
+        </section>
 
-          <div className="my-5 flex items-center gap-3">
-            <div className="h-px flex-1 bg-[#262a34]" />
-            <span className="text-xs font-medium text-[#7e8594]">
-              hoặc vào phòng có sẵn
-            </span>
-            <div className="h-px flex-1 bg-[#262a34]" />
-          </div>
+        {/* Step 2B: Join Room (Guest with Code) */}
+        <section className="rounded-3xl border border-[#e5a93c]/35 bg-[#161920] p-4">
+          <h2 className="flex items-center gap-1.5 text-sm font-bold text-[#f4f1ea]">
+            <KeyRound className="h-4 w-4 text-[#e5a93c]" />
+            2B. Tham gia phòng (Đã có mã mời)
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-[#9ba1ae]">
+            Nhập mã phòng 4–6 ký tự do chủ phòng cung cấp để vào chơi cùng nhóm.
+          </p>
 
-          <form onSubmit={handleJoinRoom} className="space-y-2.5">
-            <label
-              htmlFor="room-code"
-              className="block text-sm font-semibold text-[#f4f1ea]"
+          <form onSubmit={handleJoinRoom} className="mt-3.5 flex gap-2.5">
+            <input
+              id="room-code"
+              type="text"
+              value={roomCode}
+              onChange={(e) => {
+                const cleaned = e.target.value
+                  .toUpperCase()
+                  .replace(/[^A-Z0-9]/g, "")
+                  .slice(0, 6);
+                setRoomCode(cleaned);
+                if (error) setError(null);
+              }}
+              maxLength={6}
+              placeholder="Mã phòng"
+              aria-label="Mã phòng 4 đến 6 ký tự"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
+              className="min-w-0 flex-1 rounded-2xl border border-[#2d323e] bg-[#0e1014] px-3.5 py-3 text-center text-base font-bold tracking-[0.2em] text-[#f4f1ea] placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-[#666d7d] focus:border-[#e5a93c] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={loadingAction !== null}
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-2xl bg-[#e5a93c] px-4 py-3 text-sm font-bold text-[#0e1014] transition-transform duration-150 active:scale-[0.98] disabled:opacity-60"
             >
-              Mã phòng (4–6 ký tự)
-            </label>
-            <div className="flex gap-2.5">
-              <input
-                id="room-code"
-                type="text"
-                value={roomCode}
-                onChange={(e) => {
-                  const cleaned = e.target.value
-                    .toUpperCase()
-                    .replace(/[^A-Z0-9]/g, "")
-                    .slice(0, 6);
-                  setRoomCode(cleaned);
-                  if (error) setError(null);
-                }}
-                maxLength={6}
-                placeholder="VD: K8P2Q"
-                autoCapitalize="characters"
-                autoCorrect="off"
-                spellCheck={false}
-                className="min-w-0 flex-1 rounded-2xl border border-[#2d323e] bg-[#0e1014] px-4 py-3.5 text-center text-lg font-bold tracking-[0.2em] text-[#f4f1ea] placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-[#666d7d] focus:border-[#e5a93c] focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={loadingAction !== null}
-                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-[#2d323e] bg-[#20242e] px-5 py-3.5 text-sm font-bold text-[#f4f1ea] transition-colors duration-150 hover:bg-[#2a2f3c] active:scale-[0.98] disabled:opacity-60"
-              >
-                {loadingAction === "join" ? "..." : "Tham gia"}
-                <ArrowRight className="h-4 w-4" />
-              </button>
-            </div>
+              {loadingAction === "join" ? "..." : "Tham gia"}
+              <ArrowRight className="h-4 w-4" />
+            </button>
           </form>
         </section>
 
-        {/* Clean 1px-Divided 3-Step Sequence */}
+        {/* Quick How-to-Play Summary + Full Rules Link */}
         <section className="divide-y divide-[#262a34] border-y border-[#262a34] text-sm">
-          <div className="flex items-baseline justify-between gap-4 py-3">
+          <div className="flex items-baseline justify-between gap-4 py-2.5">
             <span className="font-semibold text-[#f4f1ea]">1. Xem từ bí mật</span>
             <span className="text-right text-xs text-[#9ba1ae]">
               Giữ kín từ của riêng mình
             </span>
           </div>
-          <div className="flex items-baseline justify-between gap-4 py-3">
+          <div className="flex items-baseline justify-between gap-4 py-2.5">
             <span className="font-semibold text-[#f4f1ea]">2. Lần lượt mô tả</span>
             <span className="text-right text-xs text-[#9ba1ae]">
               Gợi ý vừa đủ, đừng lộ từ
             </span>
           </div>
-          <div className="flex items-baseline justify-between gap-4 py-3">
+          <div className="flex items-baseline justify-between gap-4 py-2.5">
             <span className="font-semibold text-[#f4f1ea]">3. Bỏ phiếu loại</span>
             <span className="text-right text-xs text-[#9ba1ae]">
               Tìm ra gián điệp ẩn nấp
             </span>
           </div>
+          <button
+            type="button"
+            onClick={() => setRulesOpen(true)}
+            className="flex w-full items-center justify-between py-3 text-left text-xs font-bold text-[#e5a93c] hover:text-[#f3be59]"
+          >
+            <span>Xem chi tiết luật chơi (Mũ Trắng, bảng giới hạn &amp; mẹo)</span>
+            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+          </button>
         </section>
       </div>
 
-      <footer className="mt-8 text-center text-xs text-[#666d7d]">
+      <footer className="mt-6 text-center text-xs text-[#666d7d]">
         Chơi trực tiếp trên điện thoại • 3–20 người
       </footer>
+
+      <RulesModal open={rulesOpen} onClose={() => setRulesOpen(false)} />
     </main>
   );
 }
