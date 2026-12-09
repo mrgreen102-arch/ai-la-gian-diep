@@ -1,0 +1,37 @@
+name: Keep Supabase Alive
+
+# Gửi 1 request nhẹ mỗi 3 ngày để tránh Supabase Free tier tự động tạm dừng sau 7 ngày không hoạt động.
+# Cần khai báo 2 Repository Secrets trong GitHub:
+#   Settings -> Secrets and variables -> Actions -> New repository secret
+#   1. SUPABASE_URL       (giá trị NEXT_PUBLIC_SUPABASE_URL trong .env.local)
+#   2. SUPABASE_ANON_KEY  (giá trị NEXT_PUBLIC_SUPABASE_ANON_KEY trong .env.local)
+
+on:
+  schedule:
+    # Chạy mỗi 3 ngày lúc 02:00 UTC (09:00 sáng giờ Việt Nam)
+    - cron: "0 2 */3 * *"
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase REST endpoint
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "Thiếu SUPABASE_URL hoặc SUPABASE_ANON_KEY trong GitHub Actions Secrets."
+            exit 1
+          fi
+
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            "${SUPABASE_URL}/rest/v1/room_sync_signals?select=room_code&limit=1" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}")
+
+          echo "Supabase keep-alive HTTP status: ${STATUS}"
+          if [ "$STATUS" -lt 200 ] || [ "$STATUS" -ge 300 ]; then
+            exit 1
+          fi
