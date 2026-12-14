@@ -13,8 +13,13 @@ export async function POST(
     const body = (await request.json()) as {
       playerName?: string;
       playerId?: string;
+      onlinePlayerIds?: string[];
     };
-    const result = await joinRoom(code, body.playerName ?? "", body.playerId);
+    const result = await joinRoom(code, body.playerName ?? "", body.playerId, {
+      onlinePlayerIds: Array.isArray(body.onlinePlayerIds)
+        ? body.onlinePlayerIds
+        : undefined,
+    });
     return NextResponse.json(result);
   } catch (error) {
     return handleApiError(error);

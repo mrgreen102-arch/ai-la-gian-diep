@@ -7,6 +7,8 @@ import {
   forceFinalizeVote,
   removePlayer,
   resetUsedWords,
+  resolveRejoinRequest,
+  restartMatchWithNewWords,
   returnToLobby,
   startMatch,
   submitWhiteHatGuess,
@@ -39,6 +41,22 @@ type RoomActionBody =
       playerId: string;
       targetPlayerId: string;
       onlinePlayerIds?: string[];
+      allowDuringPlaying?: boolean;
+    }
+  | {
+      type: "resolve_rejoin";
+      playerId: string;
+      publicId: string;
+      approve: boolean;
+      onlinePlayerIds?: string[];
+    }
+  | {
+      type: "restart_with_new_words";
+      playerId: string;
+      keepRoles?: boolean;
+      resetUsedWordsFirst?: boolean;
+      customWordA?: string;
+      customWordB?: string;
     }
   | {
       type: "claim_host_if_offline";
@@ -106,8 +124,32 @@ export async function POST(
           code,
           body.playerId,
           body.targetPlayerId,
-          Array.isArray(body.onlinePlayerIds) ? body.onlinePlayerIds : undefined
+          Array.isArray(body.onlinePlayerIds) ? body.onlinePlayerIds : undefined,
+          { allowDuringPlaying: Boolean(body.allowDuringPlaying) }
         );
+        return NextResponse.json({ state });
+      }
+      case "resolve_rejoin": {
+        const state = await resolveRejoinRequest(
+          code,
+          body.playerId,
+          body.publicId,
+          Boolean(body.approve),
+          {
+            onlinePlayerIds: Array.isArray(body.onlinePlayerIds)
+              ? body.onlinePlayerIds
+              : undefined,
+          }
+        );
+        return NextResponse.json({ state });
+      }
+      case "restart_with_new_words": {
+        const state = await restartMatchWithNewWords(code, body.playerId, {
+          keepRoles: Boolean(body.keepRoles),
+          resetUsedWordsFirst: Boolean(body.resetUsedWordsFirst),
+          customWordA: body.customWordA,
+          customWordB: body.customWordB,
+        });
         return NextResponse.json({ state });
       }
       case "claim_host_if_offline": {

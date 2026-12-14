@@ -2,9 +2,19 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, BookOpen, Crown, KeyRound, Plus } from "lucide-react";
+import {
+  ArrowRight,
+  BookOpen,
+  Crown,
+  History,
+  KeyRound,
+  Plus,
+  X,
+} from "lucide-react";
 import { RulesModal } from "@/components/room/RulesModal";
 import {
+  clearLastActiveRoomCode,
+  getLastActiveRoomSession,
   getRoomSession,
   getSavedPlayerName,
   savePlayerName,
@@ -20,10 +30,22 @@ export default function HomePage() {
   );
   const [error, setError] = useState<string | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [lastRoom, setLastRoom] = useState<{
+    code: string;
+    playerName: string;
+  } | null>(null);
 
   useEffect(() => {
     const saved = getSavedPlayerName();
     if (saved) setPlayerName(saved);
+
+    const active = getLastActiveRoomSession();
+    if (active) {
+      setLastRoom({
+        code: active.code,
+        playerName: active.session.playerName,
+      });
+    }
   }, []);
 
   async function handleCreateRoom() {
@@ -94,8 +116,16 @@ export default function HomePage() {
       const data = (await res.json()) as {
         code?: string;
         playerId?: string;
+        redirectToRoom?: boolean;
         error?: string;
       };
+      if (res.ok && data.redirectToRoom && data.code) {
+        savePlayerName(trimmedName);
+        router.push(
+          `/room/${data.code}?rejoinName=${encodeURIComponent(trimmedName)}`
+        );
+        return;
+      }
       if (!res.ok || !data.code || !data.playerId) {
         setError(data.error ?? "Không thể tham gia phòng.");
         return;
@@ -133,6 +163,40 @@ export default function HomePage() {
             Nhận từ bí mật, mô tả khéo léo và lật mặt kẻ trà trộn cùng nhóm bạn.
           </p>
         </header>
+
+        {lastRoom && (
+          <section className="flex items-center justify-between gap-3 rounded-3xl border border-[#e5a93c]/40 bg-[#e5a93c]/10 px-4 py-3">
+            <div className="min-w-0">
+              <p className="flex items-center gap-1.5 text-xs font-bold text-[#e5a93c]">
+                <History className="h-3.5 w-3.5 shrink-0" />
+                Phòng gần nhất: {lastRoom.code}
+              </p>
+              <p className="mt-0.5 truncate text-xs text-[#d7dce5]">
+                Tên: <span className="font-semibold text-[#f4f1ea]">{lastRoom.playerName}</span>
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => router.push(`/room/${lastRoom.code}`)}
+                className="rounded-xl bg-[#e5a93c] px-3 py-2 text-xs font-extrabold text-[#0e1014] transition-transform duration-150 active:scale-[0.97]"
+              >
+                Vào lại
+              </button>
+              <button
+                type="button"
+                aria-label="Ẩn phòng gần nhất"
+                onClick={() => {
+                  clearLastActiveRoomCode(lastRoom.code);
+                  setLastRoom(null);
+                }}
+                className="rounded-xl border border-[#2d323e] bg-[#161920] p-2 text-[#9ba1ae] hover:text-[#f4f1ea]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </section>
+        )}
 
         {/* Step 1: Player Name (Shared) */}
         <section className="rounded-3xl border border-[#262a34] bg-[#161920] p-4">

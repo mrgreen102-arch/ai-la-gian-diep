@@ -16,6 +16,7 @@ import {
 } from "@/lib/gameEngine";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import type {
+  ClientPendingRejoin,
   ClientRoomState,
   GameResult,
   PendingWhiteHatGuess,
@@ -23,15 +24,18 @@ import type {
   RoomSettings,
   RoomStatus,
   RoundResolution,
+  ServerPendingRejoin,
   ServerPlayer,
   ServerRoom,
   WhiteHatGuessOutcome,
+  WordChangeInfo,
   WordDifficulty,
 } from "@/types/game";
 
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const DEFAULT_CODE_LENGTH = 5;
 const ROOM_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
+const REJOIN_REQUEST_TTL_MS = 120_000; // 2 minutes
 
 const VALID_DIFFICULTIES = new Set<WordDifficulty>(["easy", "medium", "hard"]);
 const VALID_CATEGORY_IDS = new Set(WORD_CATEGORIES.map((c) => c.id));
@@ -133,8 +137,21 @@ function pickAvatarColor(existingPlayers: ServerPlayer[]): string {
   return available ?? AVATAR_COLORS[existingPlayers.length % AVATAR_COLORS.length];
 }
 
+export function normalizePlayerNameKey(raw: string): string {
+  return raw
+    .normalize("NFC")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
 function sanitizePlayerName(raw: string): string {
-  const trimmed = raw.trim().replace(/\s+/g, " ");
+  const trimmed = raw
+    .normalize("NFC")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .trim()
+    .replace(/\s+/g, " ");
   if (trimmed.length < 1) {
     throw new RoomError("Vui lòng nhập tên người chơi.");
   }
@@ -142,6 +159,28 @@ function sanitizePlayerName(raw: string): string {
     throw new RoomError("Tên người chơi tối đa 24 ký tự.");
   }
   return trimmed;
+}
+
+interface InternalRoomMeta {
+  pendingRejoins?: ServerPendingRejoin[];
+  wordRevision?: number;
+  lastWordChange?: WordChangeInfo | null;
+}
+
+function filterActiveRejoins(
+  rejoins: ServerPendingRejoin[] | undefined,
+  now = Date.now()
+): ServerPendingRejoin[] {
+  if (!Array.isArray(rejoins)) return [];
+  return rejoins.filter(
+    (r) =>
+      r &&
+      typeof r.requestId === "string" &&
+      typeof r.publicId === "string" &&
+      typeof r.targetPlayerId === "string" &&
+      typeof r.requestedAt === "number" &&
+      now - r.requestedAt < REJOIN_REQUEST_TTL_MS
+  );
 }
 
 function randomRoomCode(): string {
@@ -160,7 +199,7 @@ function randomRoomCode(): string {
 interface DbRoomRow {
   code: string;
   status: RoomStatus;
-  settings: Partial<RoomSettings> | null;
+  settings: (Partial<RoomSettings> & { __meta?: InternalRoomMeta }) | null;
   round: number;
   game_number: number;
   turn_order: string[] | null;
@@ -199,6 +238,8 @@ function mapDbToServerRoom(
 ): ServerRoom {
   const defaults = createDefaultSettings();
   const s = roomRow.settings ?? {};
+  const meta = s.__meta ?? {};
+  const activeRejoins = filterActiveRejoins(meta.pendingRejoins);
 
   return {
     code: roomRow.code,
@@ -254,6 +295,9 @@ function mapDbToServerRoom(
     currentSpyWord: roomRow.current_spy_word ?? undefined,
     currentSwappedAB: Boolean(roomRow.current_swapped_ab),
     result: roomRow.result ?? null,
+    pendingRejoins: roomRow.status === "playing" ? activeRejoins : [],
+    wordRevision: typeof meta.wordRevision === "number" ? meta.wordRevision : 0,
+    lastWordChange: meta.lastWordChange ?? null,
   };
 }
 
@@ -338,14 +382,26 @@ async function persistRoom(
   const nextUpdatedAtIso = new Date(nextMs).toISOString();
   room.updatedAt = nextMs;
 
+  const cleanMetaRejoins = filterActiveRejoins(room.pendingRejoins, nextMs);
+  room.pendingRejoins = room.status === "playing" ? cleanMetaRejoins : [];
+
   if (!supabase) {
     broadcastMemoryRoom(room);
     return;
   }
 
+  const persistedSettings = {
+    ...room.settings,
+    __meta: {
+      pendingRejoins: room.pendingRejoins,
+      wordRevision: room.wordRevision,
+      lastWordChange: room.lastWordChange,
+    },
+  };
+
   const roomPayload = {
     status: room.status,
-    settings: room.settings,
+    settings: persistedSettings,
     round: room.round,
     game_number: room.gameNumber,
     turn_order: room.turnOrder,
@@ -416,10 +472,41 @@ async function persistRoom(
       eliminated_round: p.eliminatedRound ?? null,
     });
     if (insertErr) {
+      if (insertErr.code === "23505") {
+        throw new ConcurrentConflictError();
+      }
       throw new RoomError(
         `Không thể thêm người chơi: ${insertErr.message}`,
         500
       );
+    }
+
+    // Kiểm tra hậu-insert chống race condition nếu DB chưa có unique index
+    const { data: sameRoomPlayers, error: checkErr } = await supabase
+      .from("room_players")
+      .select("id, name, joined_at")
+      .eq("room_code", room.code);
+
+    if (!checkErr && Array.isArray(sameRoomPlayers)) {
+      const pKey = normalizePlayerNameKey(p.name);
+      const matching = sameRoomPlayers.filter(
+        (row) => normalizePlayerNameKey(String(row.name ?? "")) === pKey
+      );
+      if (matching.length > 1) {
+        matching.sort((a, b) => {
+          const diff = Number(a.joined_at) - Number(b.joined_at);
+          if (diff !== 0) return diff;
+          return String(a.id).localeCompare(String(b.id));
+        });
+        if (p.id !== matching[0].id) {
+          await supabase
+            .from("room_players")
+            .delete()
+            .eq("room_code", room.code)
+            .eq("id", p.id);
+          throw new ConcurrentConflictError();
+        }
+      }
     }
   } else if (room.players.length > 0) {
     const playerPayloads = room.players.map((p) => ({
@@ -478,6 +565,19 @@ export function serializeRoomForPlayer(
     room.settings,
     room.usedWordPairIds
   ).length;
+  const now = Date.now();
+  const pendingRejoins: ClientPendingRejoin[] =
+    isHost && room.status === "playing"
+      ? filterActiveRejoins(room.pendingRejoins, now)
+          .filter((r) => r.status === "pending")
+          .map((r) => ({
+            publicId: r.publicId,
+            targetPlayerId: r.targetPlayerId,
+            targetPlayerName: r.targetPlayerName,
+            avatarColor: r.avatarColor,
+            requestedAt: r.requestedAt,
+          }))
+      : [];
 
   return {
     code: room.code,
@@ -532,6 +632,9 @@ export function serializeRoomForPlayer(
     totalFilteredPresetPairs: filteredTotal,
     totalPresetPairs: PRESET_WORD_PAIRS.length,
     result: revealRoles ? room.result : null,
+    pendingRejoins,
+    wordRevision: room.wordRevision,
+    lastWordChange: room.lastWordChange,
   };
 }
 
@@ -688,6 +791,9 @@ export async function createRoom(playerNameRaw: string): Promise<{
     roundHistory: [],
     usedWordPairIds: [],
     result: null,
+    pendingRejoins: [],
+    wordRevision: 0,
+    lastWordChange: null,
   };
 
   if (!getSupabaseAdmin()) {
@@ -702,11 +808,26 @@ export async function createRoom(playerNameRaw: string): Promise<{
   };
 }
 
+export type JoinRoomResult =
+  | {
+      code: string;
+      playerId: string;
+      state: ClientRoomState;
+      reclaimed?: boolean;
+    }
+  | {
+      code: string;
+      redirectToRoom: true;
+      reason: "playing_rejoin" | "lobby_check_presence";
+      matchedPlayerName?: string;
+    };
+
 export async function joinRoom(
   rawCode: string,
   playerNameRaw: string,
-  existingPlayerId?: string
-): Promise<{ code: string; playerId: string; state: ClientRoomState }> {
+  existingPlayerId?: string,
+  options?: { onlinePlayerIds?: string[] }
+): Promise<JoinRoomResult> {
   const code = normalizeRoomCode(rawCode);
   if (
     code.length < GAME_RULES.minRoomCodeLength ||
@@ -718,7 +839,7 @@ export async function joinRoom(
   return withRetry(async () => {
     const room = await loadRoomOrThrow(code);
 
-    // Cho phép người chơi kết nối lại đúng playerId đã lưu trong localStorage giữa ván
+    // Cho phép người chơi kết nối lại đúng playerId đã lưu trong localStorage
     if (existingPlayerId) {
       const existing = room.players.find((p) => p.id === existingPlayerId);
       if (existing) {
@@ -734,10 +855,52 @@ export async function joinRoom(
     }
 
     const name = sanitizePlayerName(playerNameRaw);
+    const nameKey = normalizePlayerNameKey(name);
+    const matchedByName = room.players.find(
+      (p) => normalizePlayerNameKey(p.name) === nameKey
+    );
 
     if (room.status === "playing") {
+      return {
+        code: room.code,
+        redirectToRoom: true,
+        reason: "playing_rejoin",
+        matchedPlayerName: matchedByName?.name,
+      };
+    }
+
+    if (
+      (room.status === "lobby" || room.status === "finished") &&
+      matchedByName
+    ) {
+      let isOffline: boolean;
+      if (!getSupabaseAdmin()) {
+        isOffline = !matchedByName.isOnline;
+      } else if (Array.isArray(options?.onlinePlayerIds)) {
+        isOffline = !options.onlinePlayerIds.includes(matchedByName.id);
+      } else {
+        return {
+          code: room.code,
+          redirectToRoom: true,
+          reason: "lobby_check_presence",
+          matchedPlayerName: matchedByName.name,
+        };
+      }
+
+      if (isOffline) {
+        matchedByName.isOnline = true;
+        matchedByName.lastSeenAt = Date.now();
+        await persistRoom(room);
+        return {
+          code: room.code,
+          playerId: matchedByName.id,
+          state: serializeRoomForPlayer(room, matchedByName.id),
+          reclaimed: true,
+        };
+      }
+
       throw new RoomError(
-        "Phòng đang trong ván đấu. Hãy đợi ván hiện tại kết thúc nhé!",
+        "Tên này đang có người dùng trong phòng. Hãy chọn tên khác nhé.",
         409
       );
     }
@@ -746,15 +909,6 @@ export async function joinRoom(
       throw new RoomError(
         `Phòng đã đạt giới hạn tối đa ${GAME_RULES.maxPlayers} người chơi.`,
         409
-      );
-    }
-
-    const duplicateName = room.players.some(
-      (p) => p.name.toLowerCase() === name.toLowerCase()
-    );
-    if (duplicateName) {
-      throw new RoomError(
-        "Tên này đã có người dùng trong phòng. Hãy chọn tên khác nhé."
       );
     }
 
@@ -917,6 +1071,8 @@ export async function startMatch(
     room.lastRoundResult = null;
     room.roundHistory = [];
     room.result = null;
+    room.pendingRejoins = [];
+    room.lastWordChange = null;
     room.currentWordPairId = selected.wordPairId;
     room.currentCategoryLabel = selected.categoryLabel;
     room.currentCivilianWord = selected.civilianWord;
@@ -935,6 +1091,7 @@ function advanceOrFinishAfterElimination(room: ServerRoom): void {
     room.status = "finished";
     room.result = winnerResult;
     room.turnOrder = [];
+    room.pendingRejoins = [];
   } else {
     room.round += 1;
     room.turnOrder = buildTurnOrder(room.players);
@@ -1112,6 +1269,7 @@ export async function submitWhiteHatGuess(
     if (correct) {
       room.status = "finished";
       room.turnOrder = [];
+      room.pendingRejoins = [];
       room.result = buildGameResult(
         room,
         "white_hat",
@@ -1151,6 +1309,8 @@ export async function returnToLobby(
     room.lastRoundResult = null;
     room.roundHistory = [];
     room.result = null;
+    room.pendingRejoins = [];
+    room.lastWordChange = null;
     for (const p of room.players) {
       p.isEliminated = false;
       p.eliminatedRound = undefined;
@@ -1255,11 +1415,322 @@ export async function claimHostIfOffline(
   });
 }
 
+export async function restartMatchWithNewWords(
+  rawCode: string,
+  playerId: string,
+  options?: {
+    keepRoles?: boolean;
+    resetUsedWordsFirst?: boolean;
+    customWordA?: string;
+    customWordB?: string;
+  }
+): Promise<ClientRoomState> {
+  return withRetry(async () => {
+    const room = await loadRoomOrThrow(rawCode);
+    const player = room.players.find((p) => p.id === playerId);
+
+    if (!player?.isHost) {
+      throw new RoomError("Chỉ chủ phòng mới có thể đổi cặp từ mới.", 403);
+    }
+    if (room.status !== "playing") {
+      throw new RoomError("Chỉ có thể đổi cặp từ khi ván đấu đang diễn ra.");
+    }
+
+    if (room.settings.wordSource === "custom") {
+      if (options?.customWordA !== undefined) {
+        room.settings.customWordA = String(options.customWordA).slice(0, 60);
+      }
+      if (options?.customWordB !== undefined) {
+        room.settings.customWordB = String(options.customWordB).slice(0, 60);
+      }
+      const wordA = room.settings.customWordA.trim();
+      const wordB = room.settings.customWordB.trim();
+      if (!wordA || !wordB) {
+        throw new RoomError("Vui lòng nhập đầy đủ cả Từ A và Từ B.");
+      }
+      if (normalizePlayerNameKey(wordA) === normalizePlayerNameKey(wordB)) {
+        throw new RoomError("Từ A và Từ B phải khác nhau.");
+      }
+    } else {
+      const previousWordPairId = room.currentWordPairId;
+      if (options?.resetUsedWordsFirst) {
+        const filtered = getFilteredPresetPairs(room.settings);
+        room.usedWordPairIds =
+          previousWordPairId && filtered.length >= 2
+            ? [previousWordPairId]
+            : [];
+      }
+    }
+
+    const validationError = validateStartGame(
+      room.players,
+      room.settings,
+      room.usedWordPairIds
+    );
+    if (validationError) {
+      throw new RoomError(validationError);
+    }
+
+    const selected = selectWordsForMatch(room.settings, room.usedWordPairIds);
+    if (selected.wordPairId && !room.usedWordPairIds.includes(selected.wordPairId)) {
+      room.usedWordPairIds.push(selected.wordPairId);
+    }
+
+    const allHaveRole = room.players.every(
+      (p) => p.role === "civilian" || p.role === "spy" || p.role === "white_hat"
+    );
+    const currentSpyCount = room.players.filter((p) => p.role === "spy").length;
+    const currentWhiteHatCount = room.players.filter(
+      (p) => p.role === "white_hat"
+    ).length;
+    const canKeepRoles =
+      allHaveRole &&
+      currentSpyCount === room.settings.spyCount &&
+      currentWhiteHatCount === room.settings.whiteHatCount;
+    const keptRoles = Boolean(options?.keepRoles && canKeepRoles);
+
+    if (keptRoles) {
+      for (const p of room.players) {
+        if (p.role === "spy") {
+          p.word = selected.spyWord;
+        } else if (p.role === "white_hat") {
+          p.word = undefined;
+        } else {
+          p.role = "civilian";
+          p.word = selected.civilianWord;
+        }
+        p.isEliminated = false;
+        p.eliminatedRound = undefined;
+      }
+    } else {
+      assignRolesAndWords(
+        room.players,
+        room.settings.spyCount,
+        room.settings.whiteHatCount,
+        selected.civilianWord,
+        selected.spyWord
+      );
+    }
+
+    room.round = 1;
+    room.votes = {};
+    room.pendingWhiteHatGuess = null;
+    room.lastWhiteHatGuess = null;
+    room.lastRoundResult = null;
+    room.roundHistory = [];
+    room.result = null;
+    room.pendingRejoins = [];
+    room.currentWordPairId = selected.wordPairId;
+    room.currentCategoryLabel = selected.categoryLabel;
+    room.currentCivilianWord = selected.civilianWord;
+    room.currentSpyWord = selected.spyWord;
+    room.currentSwappedAB = selected.swappedAB;
+    room.turnOrder = buildTurnOrder(room.players);
+    room.wordRevision += 1;
+    room.lastWordChange = {
+      revision: room.wordRevision,
+      changedAt: Date.now(),
+      keptRoles,
+    };
+
+    await persistRoom(room);
+    return serializeRoomForPlayer(room, playerId);
+  });
+}
+
+export async function requestRejoin(
+  rawCode: string,
+  targetPlayerId: string,
+  options?: { onlinePlayerIds?: string[] }
+): Promise<{
+  requestId: string;
+  publicId: string;
+  targetPlayerId: string;
+  targetPlayerName: string;
+  isTargetHost: boolean;
+}> {
+  return withRetry(async () => {
+    const room = await loadRoomOrThrow(rawCode);
+    if (room.status !== "playing") {
+      throw new RoomError("Ván đấu hiện không ở trạng thái đang chơi.", 409);
+    }
+    const target = room.players.find((p) => p.id === targetPlayerId);
+    if (!target) {
+      throw new RoomError("Không tìm thấy người chơi này trong phòng.", 404);
+    }
+
+    const isTargetOnline = !getSupabaseAdmin()
+      ? target.isOnline
+      : Array.isArray(options?.onlinePlayerIds) &&
+        options.onlinePlayerIds.includes(target.id);
+    if (isTargetOnline) {
+      throw new RoomError(
+        "Người chơi này hiện vẫn đang online trong phòng, không thể xin vào lại thay họ.",
+        409
+      );
+    }
+
+    const now = Date.now();
+    room.pendingRejoins = filterActiveRejoins(room.pendingRejoins, now).filter(
+      (r) => !(r.targetPlayerId === target.id && r.status === "pending")
+    );
+
+    const requestId = crypto.randomUUID();
+    const publicId = crypto.randomUUID();
+
+    room.pendingRejoins.push({
+      requestId,
+      publicId,
+      targetPlayerId: target.id,
+      targetPlayerName: target.name,
+      avatarColor: target.avatarColor,
+      status: "pending",
+      requestedAt: now,
+    });
+
+    await persistRoom(room);
+    return {
+      requestId,
+      publicId,
+      targetPlayerId: target.id,
+      targetPlayerName: target.name,
+      isTargetHost: target.isHost,
+    };
+  });
+}
+
+export async function resolveRejoinRequest(
+  rawCode: string,
+  hostPlayerId: string,
+  publicId: string,
+  approve: boolean,
+  options?: { onlinePlayerIds?: string[] }
+): Promise<ClientRoomState> {
+  return withRetry(async () => {
+    const room = await loadRoomOrThrow(rawCode);
+    const host = room.players.find((p) => p.id === hostPlayerId);
+    if (!host?.isHost) {
+      throw new RoomError("Chỉ chủ phòng mới có thể duyệt yêu cầu vào lại.", 403);
+    }
+    if (room.status !== "playing") {
+      throw new RoomError("Ván đấu hiện không ở trạng thái đang chơi.");
+    }
+
+    const now = Date.now();
+    room.pendingRejoins = filterActiveRejoins(room.pendingRejoins, now);
+    const reqIdx = room.pendingRejoins.findIndex(
+      (r) => r.publicId === publicId && r.status === "pending"
+    );
+    if (reqIdx === -1) {
+      throw new RoomError("Yêu cầu vào lại đã hết hạn hoặc đã được xử lý.");
+    }
+
+    const req = room.pendingRejoins[reqIdx];
+    if (approve) {
+      const target = room.players.find((p) => p.id === req.targetPlayerId);
+      if (!target) {
+        room.pendingRejoins.splice(reqIdx, 1);
+        await persistRoom(room);
+        throw new RoomError("Người chơi này không còn trong phòng.", 404);
+      }
+
+      const isTargetOnline = !getSupabaseAdmin()
+        ? target.isOnline
+        : Array.isArray(options?.onlinePlayerIds) &&
+          options.onlinePlayerIds.includes(target.id);
+      if (isTargetOnline) {
+        room.pendingRejoins.splice(reqIdx, 1);
+        await persistRoom(room);
+        throw new RoomError(
+          "Người chơi này đã kết nối lại và đang online trong phòng.",
+          409
+        );
+      }
+    }
+
+    req.status = approve ? "approved" : "rejected";
+    await persistRoom(room);
+    return serializeRoomForPlayer(room, hostPlayerId);
+  });
+}
+
+export type ClaimRejoinResult =
+  | { status: "pending" | "rejected" | "expired" }
+  | {
+      status: "approved";
+      code: string;
+      playerId: string;
+      playerName: string;
+      state: ClientRoomState;
+    };
+
+export async function claimRejoinRequest(
+  rawCode: string,
+  requestId: string
+): Promise<ClaimRejoinResult> {
+  return withRetry(async () => {
+    const room = await loadRoomOrThrow(rawCode);
+    const now = Date.now();
+    room.pendingRejoins = filterActiveRejoins(room.pendingRejoins, now);
+    const idx = room.pendingRejoins.findIndex((r) => r.requestId === requestId);
+    if (idx === -1) {
+      return { status: "expired" };
+    }
+
+    const req = room.pendingRejoins[idx];
+    if (req.status === "pending") {
+      return { status: "pending" };
+    }
+
+    room.pendingRejoins.splice(idx, 1);
+
+    if (req.status === "rejected") {
+      await persistRoom(room);
+      return { status: "rejected" };
+    }
+
+    const target = room.players.find((p) => p.id === req.targetPlayerId);
+    if (!target) {
+      await persistRoom(room);
+      return { status: "expired" };
+    }
+
+    target.isOnline = true;
+    target.lastSeenAt = now;
+    await persistRoom(room);
+
+    return {
+      status: "approved",
+      code: room.code,
+      playerId: target.id,
+      playerName: target.name,
+      state: serializeRoomForPlayer(room, target.id),
+    };
+  });
+}
+
+export async function cancelRejoinRequest(
+  rawCode: string,
+  requestId: string
+): Promise<void> {
+  return withRetry(async () => {
+    const room = await loadRoomOrThrow(rawCode);
+    const before = room.pendingRejoins.length;
+    room.pendingRejoins = room.pendingRejoins.filter(
+      (r) => r.requestId !== requestId
+    );
+    if (room.pendingRejoins.length !== before) {
+      await persistRoom(room);
+    }
+  });
+}
+
 export async function removePlayer(
   rawCode: string,
   actorId: string,
   targetPlayerId: string,
-  onlinePlayerIds?: string[]
+  onlinePlayerIds?: string[],
+  options?: { allowDuringPlaying?: boolean }
 ): Promise<ClientRoomState | null> {
   return withRetry(async () => {
     const room = await loadRoomOrThrow(rawCode);
@@ -1276,7 +1747,11 @@ export async function removePlayer(
       );
     }
     if (!isSelfLeave && room.status === "playing") {
-      throw new RoomError("Không thể xóa người chơi khi ván đấu đang diễn ra.");
+      if (
+        !(actor.isHost && options?.allowDuringPlaying && room.players.length > 1)
+      ) {
+        throw new RoomError("Không thể xóa người chơi khi ván đấu đang diễn ra.");
+      }
     }
 
     const targetIndex = room.players.findIndex((p) => p.id === targetPlayerId);
@@ -1292,6 +1767,9 @@ export async function removePlayer(
       }
     }
     room.turnOrder = room.turnOrder.filter((id) => id !== removed.id);
+    room.pendingRejoins = room.pendingRejoins.filter(
+      (r) => r.targetPlayerId !== removed.id
+    );
 
     if (room.players.length === 0) {
       await deleteRoomCompletely(room.code);
@@ -1331,6 +1809,7 @@ export async function removePlayer(
           room.status = "finished";
           room.result = winnerResult;
           room.turnOrder = [];
+          room.pendingRejoins = [];
         } else if (!room.pendingWhiteHatGuess) {
           const alivePlayers = room.players.filter((p) => !p.isEliminated);
           if (

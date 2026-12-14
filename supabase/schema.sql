@@ -42,6 +42,10 @@ create table if not exists public.room_players (
 create index if not exists idx_room_players_room_code_joined
   on public.room_players(room_code, joined_at);
 
+-- Ngăn tạo trùng tên người chơi (không phân biệt hoa/thường) trong cùng một phòng
+create unique index if not exists idx_room_players_unique_name
+  on public.room_players (room_code, lower(name));
+
 -- Bảng tín hiệu đồng bộ công khai (KHÔNG chứa từ khóa hay vai trò)
 -- Dùng với Supabase Realtime Postgres Changes để báo client tải lại state riêng của mình
 create table if not exists public.room_sync_signals (

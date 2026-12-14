@@ -79,6 +79,30 @@ export interface WhiteHatGuessOutcome {
   round: number;
 }
 
+export interface ServerPendingRejoin {
+  requestId: string;
+  publicId: string;
+  targetPlayerId: string;
+  targetPlayerName: string;
+  avatarColor: string;
+  status: "pending" | "approved" | "rejected";
+  requestedAt: number;
+}
+
+export interface ClientPendingRejoin {
+  publicId: string;
+  targetPlayerId: string;
+  targetPlayerName: string;
+  avatarColor: string;
+  requestedAt: number;
+}
+
+export interface WordChangeInfo {
+  revision: number;
+  changedAt: number;
+  keptRoles: boolean;
+}
+
 export interface GameResult {
   winner: WinnerFaction;
   winnerPlayerIds?: string[];
@@ -116,6 +140,9 @@ export interface ServerRoom {
   currentSpyWord?: string;
   currentSwappedAB?: boolean;
   result: GameResult | null;
+  pendingRejoins: ServerPendingRejoin[];
+  wordRevision: number;
+  lastWordChange: WordChangeInfo | null;
 }
 
 export interface ClientPlayer {
@@ -162,4 +189,7 @@ export interface ClientRoomState {
   totalFilteredPresetPairs: number;
   totalPresetPairs: number;
   result: GameResult | null;
+  pendingRejoins: ClientPendingRejoin[];
+  wordRevision: number;
+  lastWordChange: WordChangeInfo | null;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -11,13 +11,18 @@ import {
   Hand,
   ListOrdered,
   LogOut,
+  RefreshCw,
   Send,
   ShieldOff,
   SkipForward,
   Sparkles,
+  UserCheck,
+  UserMinus,
   Vote,
+  X,
 } from "lucide-react";
-import type { ClientRoomState } from "@/types/game";
+import { ChangeWordsModal } from "@/components/room/ChangeWordsModal";
+import type { ClientRoomState, WordChangeInfo } from "@/types/game";
 
 interface PlayingViewProps {
   room: ClientRoomState;
@@ -28,6 +33,14 @@ interface PlayingViewProps {
   onSkipWhiteHatGuess: () => Promise<void>;
   onReturnToLobby: () => Promise<void>;
   onOpenTransferHost: () => void;
+  onResolveRejoin: (publicId: string, approve: boolean) => Promise<void>;
+  onRestartWithNewWords: (options: {
+    keepRoles: boolean;
+    resetUsedWordsFirst?: boolean;
+    customWordA?: string;
+    customWordB?: string;
+  }) => Promise<boolean>;
+  onKickOfflinePlayer: (targetPlayerId: string) => Promise<void>;
 }
 
 export function PlayingView({
@@ -39,6 +52,9 @@ export function PlayingView({
   onSkipWhiteHatGuess,
   onReturnToLobby,
   onOpenTransferHost,
+  onResolveRejoin,
+  onRestartWithNewWords,
+  onKickOfflinePlayer,
 }: PlayingViewProps) {
   const me = room.me;
   const isHost = Boolean(me?.isHost);
@@ -55,6 +71,43 @@ export function PlayingView({
   );
   const [whiteHatGuessInput, setWhiteHatGuessInput] = useState("");
   const [confirmReturnLobby, setConfirmReturnLobby] = useState(false);
+  const [changeWordsOpen, setChangeWordsOpen] = useState(false);
+  const [confirmKickPlayerId, setConfirmKickPlayerId] = useState<string | null>(
+    null
+  );
+  const [wordChangedBanner, setWordChangedBanner] =
+    useState<WordChangeInfo | null>(null);
+  const prevWordRevisionRef = useRef(room.wordRevision);
+
+  useEffect(() => {
+    if (room.wordRevision > prevWordRevisionRef.current) {
+      prevWordRevisionRef.current = room.wordRevision;
+      setIsWordVisible(false);
+      setSelectedTargetId(null);
+      setConfirmKickPlayerId(null);
+      setWordChangedBanner(
+        room.lastWordChange ?? {
+          revision: room.wordRevision,
+          changedAt: Date.now(),
+          keptRoles: false,
+        }
+      );
+    } else if (room.wordRevision < prevWordRevisionRef.current) {
+      prevWordRevisionRef.current = room.wordRevision;
+    }
+  }, [room.wordRevision, room.lastWordChange]);
+
+  useEffect(() => {
+    if (!wordChangedBanner) return;
+    const t = setTimeout(() => setWordChangedBanner(null), 8000);
+    return () => clearTimeout(t);
+  }, [wordChangedBanner]);
+
+  useEffect(() => {
+    if (!confirmKickPlayerId) return;
+    const t = setTimeout(() => setConfirmKickPlayerId(null), 5000);
+    return () => clearTimeout(t);
+  }, [confirmKickPlayerId]);
 
   useEffect(() => {
     if (!confirmReturnLobby) return;
@@ -119,6 +172,87 @@ export function PlayingView({
 
   return (
     <div className="space-y-5 pb-10">
+      {/* Host Rejoin Approval Banner */}
+      {isHost && room.pendingRejoins.length > 0 && (
+        <section className="space-y-2.5 rounded-3xl border-2 border-[#e5a93c]/60 bg-[#e5a93c]/10 p-4">
+          <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#e5a93c]">
+            <UserCheck className="h-4 w-4" />
+            Yêu cầu vào lại ván ({room.pendingRejoins.length})
+          </div>
+          <ul className="space-y-2">
+            {room.pendingRejoins.map((req) => (
+              <li
+                key={req.publicId}
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#262a34] bg-[#161920] px-3.5 py-2.5"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white"
+                    style={{ backgroundColor: req.avatarColor }}
+                  >
+                    {req.targetPlayerName.slice(0, 1).toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-[#f4f1ea]">
+                      {req.targetPlayerName}
+                    </p>
+                    <p className="text-[11px] text-[#9ba1ae]">
+                      Muốn vào lại đúng vị trí cũ
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void onResolveRejoin(req.publicId, true)}
+                    className="rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-[#0e1014] transition-transform active:scale-[0.97] disabled:opacity-50"
+                  >
+                    Cho vào lại
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void onResolveRejoin(req.publicId, false)}
+                    className="rounded-xl border border-[#2d323e] bg-[#0e1014] px-2.5 py-1.5 text-xs font-semibold text-[#ffb4a2] hover:border-[#e85d3f]/50 disabled:opacity-50"
+                  >
+                    Từ chối
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* Word Changed Notification Banner */}
+      {wordChangedBanner && (
+        <section className="flex items-start justify-between gap-2.5 rounded-2xl border border-[#e5a93c]/50 bg-[#e5a93c]/15 px-4 py-3 text-xs text-[#f4f1ea]">
+          <div className="flex items-start gap-2.5">
+            <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 text-[#e5a93c]" />
+            <div>
+              <p className="font-bold text-[#e5a93c]">
+                Chủ phòng vừa đổi cặp từ khóa mới!
+              </p>
+              <p className="mt-0.5 text-[#d7dce5]">
+                {wordChangedBanner.keptRoles
+                  ? "Vai trò giữ nguyên — hãy lật thẻ để xem từ khóa mới của bạn."
+                  : "Vai trò và thứ tự mô tả đã được chia lại — hãy lật thẻ để xem từ khóa mới!"}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setWordChangedBanner(null)}
+            aria-label="Đóng thông báo đổi từ"
+            className="shrink-0 text-[#9ba1ae] hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </section>
+      )}
+
       {/* 3D Flip Secret Word / Role Card (Anti-peek) */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -395,11 +529,19 @@ export function PlayingView({
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 font-mono text-xs font-extrabold text-indigo-300">
                     {idx + 1}
                   </span>
-                  <div
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                    style={{ backgroundColor: player.avatarColor }}
-                  >
-                    {player.name.slice(0, 1).toUpperCase()}
+                  <div className="relative shrink-0">
+                    <div
+                      className="flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold text-white"
+                      style={{ backgroundColor: player.avatarColor }}
+                    >
+                      {player.name.slice(0, 1).toUpperCase()}
+                    </div>
+                    <span
+                      title={player.isOnline ? "Đang online" : "Mất kết nối"}
+                      className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-slate-950 ${
+                        player.isOnline ? "bg-emerald-400" : "bg-[#666d7d]"
+                      }`}
+                    />
                   </div>
                   <span className="flex min-w-0 items-center gap-1 truncate text-sm font-semibold text-slate-100">
                     <span className="truncate">{player.name}</span>
@@ -411,6 +553,11 @@ export function PlayingView({
                     {isMe && (
                       <span className="shrink-0 text-xs font-bold text-amber-300">
                         (Bạn)
+                      </span>
+                    )}
+                    {!player.isOnline && (
+                      <span className="shrink-0 rounded-full bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-[#9ba1ae]">
+                        Mất kết nối
                       </span>
                     )}
                   </span>
@@ -459,59 +606,124 @@ export function PlayingView({
               isMe ||
               busyAction !== null;
 
+            const canKickOffline =
+              isHost && !player.isOnline && !isMe && room.players.length > 1;
+            const isConfirmingKick = confirmKickPlayerId === player.id;
+
             return (
-              <button
-                key={player.id}
-                type="button"
-                disabled={disabled}
-                onClick={() => setSelectedTargetId(player.id)}
-                className={`flex w-full items-center justify-between gap-3 rounded-2xl border px-3.5 py-3 text-left transition ${
-                  isSelected
-                    ? "border-rose-400 bg-rose-500/20 shadow-md shadow-rose-950/40"
-                    : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
-                } ${isMe ? "opacity-65" : ""} disabled:cursor-not-allowed`}
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <div
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-extrabold text-white"
-                    style={{ backgroundColor: player.avatarColor }}
+              <div key={player.id} className="space-y-1.5">
+                <div className="flex items-stretch gap-2">
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => setSelectedTargetId(player.id)}
+                    className={`flex min-w-0 flex-1 items-center justify-between gap-3 rounded-2xl border px-3.5 py-3 text-left transition ${
+                      isSelected
+                        ? "border-rose-400 bg-rose-500/20 shadow-md shadow-rose-950/40"
+                        : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
+                    } ${isMe ? "opacity-65" : ""} disabled:cursor-not-allowed`}
                   >
-                    {player.name.slice(0, 1).toUpperCase()}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-bold text-white">
-                      {player.name}
-                      {isMe && (
-                        <span className="ml-1.5 text-xs font-medium text-slate-400">
-                          (Không thể tự vote)
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="relative shrink-0">
+                        <div
+                          className="flex h-9 w-9 items-center justify-center rounded-full text-sm font-extrabold text-white"
+                          style={{ backgroundColor: player.avatarColor }}
+                        >
+                          {player.name.slice(0, 1).toUpperCase()}
+                        </div>
+                        <span
+                          title={player.isOnline ? "Đang online" : "Mất kết nối"}
+                          className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-slate-950 ${
+                            player.isOnline ? "bg-emerald-400" : "bg-[#666d7d]"
+                          }`}
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold text-white">
+                          {player.name}
+                          {isMe && (
+                            <span className="ml-1.5 text-xs font-medium text-slate-400">
+                              (Không thể tự vote)
+                            </span>
+                          )}
+                        </p>
+                        {isMyConfirmedVote ? (
+                          <p className="text-[11px] font-semibold text-rose-300">
+                            Phiếu hiện tại của bạn
+                          </p>
+                        ) : (
+                          !player.isOnline && (
+                            <p className="text-[11px] text-[#9ba1ae]">
+                              Đang mất kết nối
+                            </p>
+                          )
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      {votesForPlayer > 0 && (
+                        <span className="rounded-full border border-rose-400/40 bg-rose-500/20 px-2.5 py-1 text-xs font-extrabold text-rose-200">
+                          {votesForPlayer} phiếu
                         </span>
                       )}
-                    </p>
-                    {isMyConfirmedVote && (
-                      <p className="text-[11px] font-semibold text-rose-300">
-                        Phiếu hiện tại của bạn
-                      </p>
-                    )}
-                  </div>
+                      {!isMe && !isEliminated && !pendingGuess && (
+                        <span
+                          className={`h-5 w-5 rounded-full border-2 ${
+                            isSelected
+                              ? "border-rose-400 bg-rose-400"
+                              : "border-slate-600"
+                          }`}
+                        />
+                      )}
+                    </div>
+                  </button>
+
+                  {canKickOffline && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        setConfirmKickPlayerId(
+                          isConfirmingKick ? null : player.id
+                        )
+                      }
+                      title={`Xóa ${player.name} (mất kết nối) khỏi ván`}
+                      className="flex shrink-0 items-center justify-center rounded-2xl border border-[#2d323e] bg-[#0e1014] px-3 text-[#9ba1ae] transition-colors hover:border-[#e85d3f]/50 hover:text-[#ffb4a2] disabled:opacity-50"
+                    >
+                      <UserMinus className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  {votesForPlayer > 0 && (
-                    <span className="rounded-full border border-rose-400/40 bg-rose-500/20 px-2.5 py-1 text-xs font-extrabold text-rose-200">
-                      {votesForPlayer} phiếu
+                {canKickOffline && isConfirmingKick && (
+                  <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#e85d3f]/40 bg-[#e85d3f]/10 px-3 py-2 text-xs">
+                    <span className="text-[#ffb4a2]">
+                      Xóa <strong>{player.name}</strong> khỏi ván đang chơi?
                     </span>
-                  )}
-                  {!isMe && !isEliminated && !pendingGuess && (
-                    <span
-                      className={`h-5 w-5 rounded-full border-2 ${
-                        isSelected
-                          ? "border-rose-400 bg-rose-400"
-                          : "border-slate-600"
-                      }`}
-                    />
-                  )}
-                </div>
-              </button>
+                    <div className="flex shrink-0 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => {
+                          setConfirmKickPlayerId(null);
+                          void onKickOfflinePlayer(player.id);
+                        }}
+                        className="rounded-xl bg-[#e85d3f] px-2.5 py-1 font-bold text-[#fffaf5]"
+                      >
+                        Xóa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmKickPlayerId(null)}
+                        className="rounded-xl border border-[#2d323e] bg-[#0e1014] px-2.5 py-1 font-semibold text-[#9ba1ae]"
+                      >
+                        Huỷ
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             );
           })}
         </div>
@@ -596,6 +808,16 @@ export function PlayingView({
               )}
             </div>
 
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() => setChangeWordsOpen(true)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-[#e5a93c]/40 bg-[#0e1014] px-4 py-2.5 text-xs font-bold text-[#e5a93c] transition-colors duration-150 hover:bg-[#20242e] disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Đổi cặp từ mới (không cần hủy ván)
+            </button>
+
             {confirmReturnLobby ? (
               <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#e85d3f]/40 bg-[#e85d3f]/10 px-3 py-2">
                 <span className="text-xs font-medium text-[#ffb4a2]">
@@ -636,6 +858,14 @@ export function PlayingView({
           </div>
         )}
       </section>
+
+      <ChangeWordsModal
+        open={changeWordsOpen}
+        room={room}
+        busy={busyAction === "restart_with_new_words"}
+        onClose={() => setChangeWordsOpen(false)}
+        onConfirm={onRestartWithNewWords}
+      />
     </div>
   );
 }
